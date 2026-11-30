@@ -47,12 +47,6 @@ import androidx.navigation.NavController
 import com.moi.lumine.network.NetworkMonitor
 import com.moi.lumine.ui.ConfigViewModel
 import com.moi.lumine.ui.components.SectionHeader
-import java.net.Inet4Address
-import java.net.Inet6Address
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.net.UnknownHostException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -98,13 +92,15 @@ fun EvolutionScreen(navController: NavController, viewModel: ConfigViewModel) {
             val results = mutableListOf<EvoEntry>()
             for ((idx, domain) in list.withIndex()) {
                 progress = idx
-                val direct = withContext(Dispatchers.IO) { probeTcp(domain, 443) }
+                // Real-path probe: fragmented TLS handshake + HTTP request,
+                // same code path as live tls-rf traffic (see core.ProbeTLSF).
+                val direct = withContext(Dispatchers.IO) { probeReal(domain, "") }
                 if (direct != null) {
                     results += EvoEntry(domain, "直连", direct, true)
                 } else {
                     var mapped: Long? = null
                     if (enableIpv6 && nat64Prefix.isNotBlank()) {
-                        mapped = withContext(Dispatchers.IO) { probeNat64(domain, nat64Prefix) }
+                        mapped = withContext(Dispatchers.IO) { probeReal(domain, nat64Prefix) }
                     }
                     if (mapped != null) {
                         results += EvoEntry(domain, "TLS分片 (NAT64)", mapped, true)
@@ -196,7 +192,11 @@ fun EvolutionScreen(navController: NavController, viewModel: ConfigViewModel) {
                 TextButton(onClick = {
                     entry?.let { e ->
                         val dp = config.domainPolicies.toMutableMap()
-                        dp[e.domain] = com.moi.lumine.model.Policy(mode = "direct")
+                        // Keep the mode the probe actually tested: tls-rf
+                        // (fragmented) traffic, with the global NAT64 prefix
+                        // still applied by the core. Writing "direct" here
+                        // would silently disable fragmentation.
+                        dp[e.domain] = com.moi.lumine.model.Policy(mode = "tls-rf")
                         viewModel.updateConfig(config.copy(domainPolicies = dp))
                         viewModel.saveConfig()
                     }
@@ -395,46 +395,16 @@ private fun ResultsTab(entries: List<EvoEntry>) {
     }
 }
 
-private suspend fun probeTcp(host: String, port: Int): Long? {
-    return withContext(Dispatchers.IO) {
-        try {
-            val start = System.nanoTime()
-            Socket().use { s ->
-                s.connect(InetSocketAddress(host, port), 3000)
-                (System.nanoTime() - start) / 1_000_000
-            }
-        } catch (e: Exception) {
-            null
-        }
+// Runs the real production-path probe in the Go core: DNS resolution
+// (DoH upstream when configured), optional NAT64 mapping, a TLS handshake
+// whose ClientHello is fragmented like live tls-rf traffic, and a real HTTP
+// request. Returns latency in milliseconds, or null when unreachable.
+private fun probeReal(domain: String, nat64Prefix: String): Long? {
+    return try {
+        val json = mobile.Mobile.evolutionProbe(domain, nat64Prefix, 10000)
+        val obj = org.json.JSONObject(json)
+        if (obj.optBoolean("ok", false)) obj.optLong("latency_ms", -1L).takeIf { it >= 0 } else null
+    } catch (e: Exception) {
+        null
     }
-}
-
-private suspend fun probeNat64(domain: String, prefix: String): Long? {
-    return withContext(Dispatchers.IO) {
-        try {
-            val v4 = InetAddress.getAllByName(domain).firstOrNull { it is Inet4Address } ?: return@withContext null
-            val mapped = mapToNat64(v4, prefix) ?: return@withContext null
-            val start = System.nanoTime()
-            Socket().use { s ->
-                s.connect(InetSocketAddress(mapped, 443), 3000)
-                (System.nanoTime() - start) / 1_000_000
-            }
-        } catch (e: Exception) {
-            null
-        }
-    }
-}
-
-private fun mapToNat64(v4: InetAddress, prefix: String): InetAddress? {
-    return runCatching {
-        var p = prefix.trim().removeSuffix("/")
-        if ('/' in p) p = p.substringBefore("/")
-        val prefixBytes = InetAddress.getByName(p).address
-        if (prefixBytes.size != 16) return null
-        val v4Bytes = v4.address
-        val out = ByteArray(16)
-        System.arraycopy(prefixBytes, 0, out, 0, 12)
-        System.arraycopy(v4Bytes, 0, out, 12, 4)
-        Inet6Address.getByAddress(null, out, 0)
-    }.getOrNull()
 }
