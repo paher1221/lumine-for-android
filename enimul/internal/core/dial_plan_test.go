@@ -17,8 +17,6 @@ func withDialPlanFixtures(t *testing.T) {
 	origIPMatcher := ipMatcher
 	origIPv6Matcher := ipv6Matcher
 	origDefaultPolicy := defaultPolicy
-	origGFWMatcher := gfwDomainMatcher
-	origGFWBypass := gfwBypassMatcher
 	origV4 := defaultFakeIPv4Store
 	origV6 := defaultFakeIPv6Store
 	origExchange := dnsExchange
@@ -28,8 +26,6 @@ func withDialPlanFixtures(t *testing.T) {
 		ipMatcher = origIPMatcher
 		ipv6Matcher = origIPv6Matcher
 		defaultPolicy = origDefaultPolicy
-		gfwDomainMatcher = origGFWMatcher
-		gfwBypassMatcher = origGFWBypass
 		defaultFakeIPv4Store = origV4
 		defaultFakeIPv6Store = origV6
 		dnsExchange = origExchange
@@ -39,8 +35,6 @@ func withDialPlanFixtures(t *testing.T) {
 	hostsMatcher = addrtrie.NewDomainMatcher[string]()
 	ipMatcher = addrtrie.NewIPv4Trie[*Policy]()
 	ipv6Matcher = addrtrie.NewIPv6Trie[*Policy]()
-	gfwDomainMatcher = addrtrie.NewDomainMatcher[struct{}]()
-	gfwBypassMatcher = addrtrie.NewDomainMatcher[struct{}]()
 	defaultFakeIPv4Store = mustNewFakeIPStore(fakeIPv4CIDR)
 	defaultFakeIPv6Store = mustNewFakeIPStore(fakeIPv6CIDR)
 	defaultPolicy = Policy{Mode: ModeDirect, DNSMode: DNSModeDefault, Host: unsetString, MapTo: unsetString, Port: unsetInt}
@@ -89,43 +83,30 @@ func TestPlanRequestPreserveDomainTargetWithoutHostsEntry(t *testing.T) {
 	}
 }
 
-func TestPlanRequestAppliesGFWFallbackForUnmatchedListedDomain(t *testing.T) {
+// Without the built-in rule set, an unmatched domain is routed by the
+// selected default policy as-is: a tls-rf default must fragment it exactly
+// like a rule-matched tls-rf, and it must not count as MatchedDomain.
+func TestPlanRequestAppliesDefaultPolicyForUnmatchedDomain(t *testing.T) {
 	withDialPlanFixtures(t)
-	gfwDomainMatcher.Add("*blocked.example", struct{}{})
+	defaultPolicy = Policy{Mode: ModeTLSRF, DNSMode: DNSModeDefault, Host: unsetString, MapTo: unsetString, Port: unsetInt}
 	stubDNSExchangeA(net.IPv4(203, 0, 113, 50))
-
-	plan, err := PlanRequest(RequestContext{Host: "blocked.example", Port: 443}, testLogger)
-	if err != nil {
-		t.Fatalf("PlanRequest returned error: %v", err)
-	}
-	if !plan.MatchedDomain {
-		t.Fatal("expected GFW-list match to count as MatchedDomain")
-	}
-	if plan.Policy.Mode != ModeTLSRF {
-		t.Fatalf("expected gfwFallbackPolicy mode tls-rf, got %s", plan.Policy.Mode)
-	}
-}
-
-func TestPlanRequestAppliesPlainFallbackForUnlistedDomain(t *testing.T) {
-	withDialPlanFixtures(t)
-	stubDNSExchangeA(net.IPv4(203, 0, 113, 51))
 
 	plan, err := PlanRequest(RequestContext{Host: "plain.example", Port: 443}, testLogger)
 	if err != nil {
 		t.Fatalf("PlanRequest returned error: %v", err)
 	}
 	if plan.MatchedDomain {
-		t.Fatal("expected an unlisted domain to not count as MatchedDomain")
+		t.Fatal("expected an unmatched domain to not count as MatchedDomain")
 	}
-	if plan.Policy.Mode != ModeRaw {
-		t.Fatalf("expected plainFallbackPolicy mode raw, got %s", plan.Policy.Mode)
+	if plan.Policy.Mode != ModeTLSRF {
+		t.Fatalf("expected the selected default policy mode tls-rf, got %s", plan.Policy.Mode)
 	}
 }
 
-func TestPlanRequestExplicitDomainRuleSkipsFallback(t *testing.T) {
+func TestPlanRequestExplicitDomainRuleWinsOverDefault(t *testing.T) {
 	withDialPlanFixtures(t)
+	defaultPolicy = Policy{Mode: ModeTLSRF, DNSMode: DNSModeDefault, Host: unsetString, MapTo: unsetString, Port: unsetInt}
 	domainMatcher.Add("rule.example", &Policy{Mode: ModeDirect, Host: unsetString, MapTo: unsetString, Port: unsetInt})
-	gfwDomainMatcher.Add("*rule.example", struct{}{}) // also GFW-listed; explicit rule must win
 	stubDNSExchangeA(net.IPv4(203, 0, 113, 52))
 
 	plan, err := PlanRequest(RequestContext{Host: "rule.example", Port: 443}, testLogger)
@@ -136,7 +117,7 @@ func TestPlanRequestExplicitDomainRuleSkipsFallback(t *testing.T) {
 		t.Fatal("expected explicit domain_policies match")
 	}
 	if plan.Policy.Mode != ModeDirect {
-		t.Fatalf("expected explicit rule's mode (direct) to win over GFW fallback, got %s", plan.Policy.Mode)
+		t.Fatalf("expected explicit rule's mode (direct) to win over the default, got %s", plan.Policy.Mode)
 	}
 }
 

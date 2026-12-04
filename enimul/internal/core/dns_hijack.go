@@ -13,12 +13,13 @@ import (
 )
 
 // HandleDNSQueryPacket answers a raw DNS query packet captured from the
-// Android tun interface. Domains matched by an explicit rule or the
-// built-in GFW list get a synthetic ("fake") A/AAAA answer instead of
-// their real address, so all subsequent IP-level traffic from the app can
-// be captured by the tun and routed back to the real domain via
-// PlanRequest's fake-IP recovery step. Everything else passes through to
-// the normal upstream resolver untouched.
+// Android tun interface. Domains matched by an explicit user rule get a
+// synthetic ("fake") A/AAAA answer instead of their real address, so all
+// subsequent IP-level traffic from the app can be captured by the tun and
+// routed back to the real domain via PlanRequest's fake-IP recovery step.
+// Everything else passes through to the normal upstream resolver untouched;
+// there is no built-in rule set, and unmatched traffic is routed by the
+// selected default policy.
 func HandleDNSQueryPacket(payload []byte) ([]byte, error) {
 	req := new(dns.Msg)
 	if err := req.Unpack(payload); err != nil {
@@ -299,4 +300,17 @@ func boolToText(value bool) string {
 		return "true"
 	}
 	return "false"
+}
+
+// shouldUseFakeIP reports whether a domain has an explicit user rule and
+// therefore gets a Fake-IP answer. There is no built-in rule set: domains
+// without rules resolve really, and the resulting traffic is routed by the
+// selected default policy — e.g. a tls-rf default fragments every such
+// connection with the same effect as a rule-matched tls-rf.
+func shouldUseFakeIP(domain string) bool {
+	if domain == "" || domainMatcher == nil {
+		return false
+	}
+	_, found := domainMatcher.Find(strings.ToLower(domain))
+	return found
 }

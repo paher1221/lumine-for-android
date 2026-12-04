@@ -60,9 +60,9 @@ func (p DialPlan) OriginAddress() string {
 
 // PlanRequest resolves a routing decision for a single outbound request,
 // unifying what the HTTP, SOCKS5, and mobile-tun code paths all need:
-// fake-IP domain recovery, explicit domain_policies/ip_policies matching
-// (genPolicy already applies these), and a built-in GFW-list fallback for
-// domains with no explicit rule (genPolicy has no such fallback concept).
+// fake-IP domain recovery and explicit domain_policies/ip_policies matching
+// (genPolicy already applies these). Traffic without an explicit rule is
+// routed by the selected default policy; there is no built-in rule set.
 func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 	if req.Host == "" {
 		return DialPlan{}, E.New("request host is empty")
@@ -119,15 +119,10 @@ func PlanRequest(req RequestContext, logger log.Logger) (DialPlan, error) {
 		policy = &defaultPolicy
 	}
 
-	if !isIP && !matchedDomain {
-		switch classifyDomainRoute(planningHost) {
-		case domainRouteGFW:
-			policy = mergePolicies(&gfwFallbackPolicy, &defaultPolicy)
-			matchedDomain = true
-		case domainRoutePlain:
-			policy = mergePolicies(&plainFallbackPolicy, &defaultPolicy)
-		}
-	}
+	// No built-in GFW-list fallback: traffic without an explicit rule is
+	// routed by the selected default policy as-is, so e.g. a tls-rf default
+	// fragments every connection, matched or not — with the same effect as
+	// a rule-matched tls-rf.
 
 	if !matchedIP && dstHost != "" && net.ParseIP(dstHost) != nil {
 		if _, found := getIPPolicy(dstHost); found {

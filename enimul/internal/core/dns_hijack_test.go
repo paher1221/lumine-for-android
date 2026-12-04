@@ -12,21 +12,15 @@ import (
 func withFakeIPFixtures(t *testing.T) {
 	t.Helper()
 	origDomainMatcher := domainMatcher
-	origGFWMatcher := gfwDomainMatcher
-	origGFWBypass := gfwBypassMatcher
 	origV4 := defaultFakeIPv4Store
 	origV6 := defaultFakeIPv6Store
 	t.Cleanup(func() {
 		domainMatcher = origDomainMatcher
-		gfwDomainMatcher = origGFWMatcher
-		gfwBypassMatcher = origGFWBypass
 		defaultFakeIPv4Store = origV4
 		defaultFakeIPv6Store = origV6
 	})
 
 	domainMatcher = addrtrie.NewDomainMatcher[*Policy]()
-	gfwDomainMatcher = addrtrie.NewDomainMatcher[struct{}]()
-	gfwBypassMatcher = addrtrie.NewDomainMatcher[struct{}]()
 	defaultFakeIPv4Store = mustNewFakeIPStore(fakeIPv4CIDR)
 	defaultFakeIPv6Store = mustNewFakeIPStore(fakeIPv6CIDR)
 }
